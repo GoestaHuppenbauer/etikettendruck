@@ -49,7 +49,8 @@ class Config:
 
     printer_host: str = os.environ.get("PRINTER_HOST", "")
     printer_port: int = int(os.environ.get("PRINTER_PORT", "9100"))
-    printer_usb: str = os.environ.get("PRINTER_USB", "").strip()  # z. B. /dev/usb/lp0 (hat Vorrang)
+    printer_usb: str = os.environ.get("PRINTER_USB", "").strip()  # "auto" oder z. B. /dev/usb/lp0 (hat Vorrang)
+    usb_dir: str = os.environ.get("USB_DIR", "/hostdev/usb")
     printer_model: str = os.environ.get("PRINTER_MODEL", "QL-810W")
     label: str = os.environ.get("LABEL", "62")
     red: bool = _bool("LABEL_RED", False)
@@ -290,6 +291,47 @@ class PrintError(RuntimeError):
     pass
 
 
+class PrinterOffline(PrintError):
+    pass
+
+
+def usb_device(cfg: Config) -> str | None:
+    """PRINTER_USB=auto sucht das erste lp-Gerät (lp0, lp1, ...), sonst fester Pfad."""
+    spec = cfg.printer_usb
+    if spec.lower() == "auto":
+        import glob
+        found = sorted(glob.glob(os.path.join(cfg.usb_dir, "lp*")))
+        return found[0] if found else None
+    if spec.startswith("/dev/") and os.path.isdir("/hostdev"):
+        spec = "/hostdev/" + spec[len("/dev/"):]  # /dev des Pi ist im Container unter /hostdev
+    return spec if os.path.exists(spec) else None
+
+
+_printer_online: bool | None = None
+
+
+def printer_reachable(cfg: Config) -> bool:
+    """Prüft, ob der Drucker da ist, und loggt nur Zustandswechsel."""
+    global _printer_online
+    try:
+        if cfg.printer_usb:
+            ok = usb_device(cfg) is not None
+            why = "USB-Gerät fehlt (aus, Energiesparmodus oder nicht angeschlossen)"
+        else:
+            with socket.create_connection((cfg.printer_host, cfg.printer_port), timeout=5):
+                ok, why = True, ""
+    except OSError as e:
+        ok, why = False, f"keine Verbindung ({e})"
+    if ok != _printer_online:
+        if ok:
+            log.info("Drucker ist erreichbar")
+        else:
+            log.warning("Drucker nicht erreichbar: %s. Etiketten bleiben '%s' und werden gedruckt, "
+                        "sobald er wieder da ist.", why, cfg.value_open)
+        _printer_online = ok
+    return ok
+
+
 def _parse_status(data: bytes):
     from brother_ql.reader import interpret_response
     try:
@@ -304,8 +346,11 @@ class Transport:
     def __init__(self, cfg: Config, timeout: float = 15):
         self.usb = bool(cfg.printer_usb)
         if self.usb:
-            self.name = cfg.printer_usb
-            self.fd = os.open(cfg.printer_usb, os.O_RDWR)
+            path = usb_device(cfg)
+            if not path:
+                raise PrinterOffline(f"kein USB-Drucker gefunden ({cfg.printer_usb})")
+            self.name = path
+            self.fd = os.open(path, os.O_RDWR)
         elif cfg.printer_host:
             self.name = f"{cfg.printer_host}:{cfg.printer_port}"
             self.sock = socket.create_connection((cfg.printer_host, cfg.printer_port), timeout=timeout)
@@ -452,6 +497,8 @@ def run_once(cfg: Config, api: InvoiceNinja, state: State, countries: dict) -> N
     invoices = api.open_invoices()
     if invoices:
         log.info("%d Rechnung(en) mit Etikett '%s' gefunden", len(invoices), cfg.value_open)
+    if invoices and not cfg.dry_run and not printer_reachable(cfg):
+        invoices = [inv for inv in invoices if _s(inv.get("id")) in state.pending]  # nur Nachmarkieren
     for inv in invoices[: cfg.max_per_run]:
         iid, num = _s(inv.get("id")), _s(inv.get("number"))
 
@@ -482,6 +529,12 @@ def run_once(cfg: Config, api: InvoiceNinja, state: State, countries: dict) -> N
 
         try:
             result = print_image(img, rotate, cfg)
+        except (PrinterOffline, OSError) as e:
+            global _printer_online
+            _printer_online = None
+            printer_reachable(cfg)
+            log.warning("Rechnung %s nicht gedruckt, bleibt '%s': %s", num, cfg.value_open, e)
+            break
         except Exception as e:
             log.error("Rechnung %s: Druck fehlgeschlagen, bleibt '%s': %s", num, cfg.value_open, e)
             break  # Drucker hat ein Problem, Rest im nächsten Durchlauf

@@ -33,7 +33,7 @@ Eintragen:
 
 * `IN_URL=` die Adresse von Invoice Ninja (z. B. `https://invoice.example.com`)
 * `IN_TOKEN=` den API-Token aus Invoice Ninja
-* Drucker, **entweder** per USB: die Zeilen `PRINTER_USB=/dev/usb/lp0` und `COMPOSE_FILE=...` aktivieren (das `#` davor entfernen), `PRINTER_HOST` leer lassen. **Oder** im WLAN: `PRINTER_HOST=` mit der IP-Adresse des Druckers.
+* Drucker, **entweder** per USB: die Zeilen `PRINTER_USB=auto` und `COMPOSE_FILE=...` aktivieren (das `#` davor entfernen), `PRINTER_HOST` leer lassen. **Oder** im WLAN: `PRINTER_HOST=` mit der IP-Adresse des Druckers.
 * `ABSENDER=` die Absenderzeile, z. B. `Peter Grohmann Nachfolger Verlag · Musterweg 1 · 70000 Stuttgart`
 
 Modell (`QL-810W`) und Etikett (`62` = 62 mm endlos) sind schon richtig. Speichern mit Strg+O, Enter, Strg+X. Dann `chmod 600 .env`, damit nur du den Token lesen kannst.
@@ -43,9 +43,8 @@ Modell (`QL-810W`) und Etikett (`62` = 62 mm endlos) sind schon richtig. Speiche
 1. Drucker per USB-Kabel an den Pi anschließen und einschalten.
 2. **Editor Lite ausschalten:** Leuchtet am QL-810W die grüne LED „Editor Lite“, meldet sich der Drucker als USB-Stick statt als Drucker. Die Editor-Lite-Taste gedrückt halten, bis die grüne LED ausgeht.
 3. Auf dem Pi prüfen: `ls -l /dev/usb/` muss `lp0` zeigen. Fehlt es, `sudo modprobe usblp` ausführen und nochmal schauen. Damit das nach einem Neustart automatisch passiert: `echo usblp | sudo tee /etc/modules-load.d/usblp.conf`.
-4. Steht dort `lp1` statt `lp0`, diesen Namen in `.env` und `docker-compose.usb.yml` eintragen.
 
-Der Drucker muss eingeschaltet und angeschlossen sein, wenn der Container startet, sonst startet Docker ihn nicht („no such file or directory“). Dann einfach `docker compose up -d` wiederholen.
+Mit `PRINTER_USB=auto` findet der Dienst den Drucker selbst, auch wenn er nach dem Wiedereinschalten als `lp1` auftaucht. Der Container startet auch dann, wenn der Drucker gerade aus ist.
 
 **3. Container bauen und testen.**
 
@@ -104,6 +103,10 @@ Der Container startet nach einem Neustart des Pi automatisch wieder.
 | `INLAND_LAENDER_IDS` | Länder-IDs ohne Länderzeile (276 = DE) | `276` |
 | `POLL_SEKUNDEN` | Abfrageintervall | `90` |
 | `DRY_RUN` | `1` = nur PNG, nichts drucken/markieren | `1` |
+
+## Wenn der Drucker aus ist
+
+Ist der Drucker aus, im Energiesparmodus (Auto Power Off) oder nicht erreichbar, wird nichts gedruckt und nichts markiert. Die Rechnungen bleiben auf `offen`. Im Log steht einmal „Drucker nicht erreichbar“. Sobald der Drucker wieder an ist, druckt der Dienst beim nächsten Durchlauf (spätestens nach 90 Sekunden) alle liegengebliebenen Etiketten nach. Wer das Abschalten vermeiden will, kann „Auto Power Off“ im Brother-Druckereinstellungs-Tool auf „Aus“ stellen.
 
 ## Fehlersuche
 

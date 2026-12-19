@@ -1,9 +1,16 @@
 # Zusatz für Drucker am USB-Anschluss des Pi.
 # Wird aktiv über COMPOSE_FILE=docker-compose.yml:docker-compose.usb.yml in der .env
+#
+# Statt eines festen Geräts wird /dev des Pi schreibgeschützt nach /hostdev
+# eingebunden. So startet der Container auch, wenn der Drucker aus ist, und sieht
+# ihn sofort, wenn er wieder eingeschaltet wird (auch als lp1 usw.).
+# Die cgroup-Regel erlaubt nur USB-Drucker (Major 180), keine anderen Geräte.
 services:
   druckdienst:
-    devices:
-      - /dev/usb/lp0:/dev/usb/lp0
+    volumes:
+      - /dev:/hostdev:ro
+    device_cgroup_rules:
+      - "c 180:* rwm"
     # Gruppe "lp" (GID 7), damit der Container auf den Drucker schreiben darf
     group_add:
       - "7"
