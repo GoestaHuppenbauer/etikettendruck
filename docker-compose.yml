@@ -1,0 +1,16 @@
+services:
+  druckdienst:
+    build: .
+    image: etikettendruck:latest
+    container_name: etikettendruck
+    restart: unless-stopped
+    env_file: .env
+    # Keine "ports:" -> nichts ist von außen erreichbar. Der Dienst baut nur
+    # selbst Verbindungen auf (zu Invoice Ninja und zum Drucker).
+    volumes:
+      - ./data:/data
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "3"

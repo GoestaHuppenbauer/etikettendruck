@@ -1,0 +1,9 @@
+.env
+data/*
+!data/.gitkeep
+data/vorschau/
+*.png
+!beispiel-etikett.png
+__pycache__/
+*.pyc
+*.tar.gz
