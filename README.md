@@ -2,7 +2,8 @@
 
 Der Dienst läuft als Docker-Container auf dem Raspberry Pi. Alle 90 Sekunden fragt er Invoice Ninja nach **bezahlten** Rechnungen, bei denen das Rechnungsfeld 3 („Etikett“) auf **offen** steht. Für jede davon druckt er ein Adressetikett (Absenderzeile des Verlags und Lieferadresse des Kunden, ersatzweise die Rechnungsadresse) und setzt das Feld danach auf **gedruckt**, aber nur wenn der Druck geklappt hat.
 
-* Kein offener Port: Der Container baut nur selbst Verbindungen auf (zu Invoice Ninja per HTTPS und zum Drucker per TCP 9100).
+* Drucker wahlweise per **USB** am Pi oder im **WLAN** (raw TCP 9100).
+* Kein offener Port: Der Container baut nur selbst Verbindungen auf (zu Invoice Ninja per HTTPS und ggf. zum Drucker).
 * Vor jedem Druck fragt er den Druckerstatus ab. Bei Fehlern (keine Rolle, Deckel offen, falsche Rollenbreite) wird nicht gedruckt und nichts markiert.
 * Wenn der Druck klappt, das Markieren aber scheitert (z. B. Internet weg), merkt er sich die Rechnung in `data/` und markiert sie später, ohne sie doppelt zu drucken.
 * Im **Testmodus** (`DRY_RUN=1`, so ausgeliefert) entstehen nur PNG-Vorschauen in `data/vorschau/`. Es wird nichts gedruckt und nichts in Invoice Ninja geändert.
@@ -32,10 +33,19 @@ Eintragen:
 
 * `IN_URL=` die Adresse von Invoice Ninja (z. B. `https://invoice.example.com`)
 * `IN_TOKEN=` den API-Token aus Invoice Ninja
-* `PRINTER_HOST=` die IP-Adresse des Druckers (am besten im Router fest vergeben)
+* Drucker, **entweder** per USB: die Zeilen `PRINTER_USB=/dev/usb/lp0` und `COMPOSE_FILE=...` aktivieren (das `#` davor entfernen), `PRINTER_HOST` leer lassen. **Oder** im WLAN: `PRINTER_HOST=` mit der IP-Adresse des Druckers.
 * `ABSENDER=` die Absenderzeile, z. B. `Peter Grohmann Nachfolger Verlag · Musterweg 1 · 70000 Stuttgart`
 
 Modell (`QL-810W`) und Etikett (`62` = 62 mm endlos) sind schon richtig. Speichern mit Strg+O, Enter, Strg+X. Dann `chmod 600 .env`, damit nur du den Token lesen kannst.
+
+**Nur bei USB: Drucker vorbereiten.**
+
+1. Drucker per USB-Kabel an den Pi anschließen und einschalten.
+2. **Editor Lite ausschalten:** Leuchtet am QL-810W die grüne LED „Editor Lite“, meldet sich der Drucker als USB-Stick statt als Drucker. Die Editor-Lite-Taste gedrückt halten, bis die grüne LED ausgeht.
+3. Auf dem Pi prüfen: `ls -l /dev/usb/` muss `lp0` zeigen. Fehlt es, `sudo modprobe usblp` ausführen und nochmal schauen. Damit das nach einem Neustart automatisch passiert: `echo usblp | sudo tee /etc/modules-load.d/usblp.conf`.
+4. Steht dort `lp1` statt `lp0`, diesen Namen in `.env` und `docker-compose.usb.yml` eintragen.
+
+Der Drucker muss eingeschaltet und angeschlossen sein, wenn der Container startet, sonst startet Docker ihn nicht („no such file or directory“). Dann einfach `docker compose up -d` wiederholen.
 
 **3. Container bauen und testen.**
 
@@ -82,6 +92,8 @@ Der Container startet nach einem Neustart des Pi automatisch wieder.
 | `IN_URL` | Adresse von Invoice Ninja | – |
 | `IN_TOKEN` | API-Token | – |
 | `ETIKETT_FELD` / `ETIKETT_OFFEN` / `ETIKETT_GEDRUCKT` | Feld und Werte | `custom_value3` / `offen` / `gedruckt` |
+| `PRINTER_USB` | USB-Gerät, z. B. `/dev/usb/lp0` (hat Vorrang) | – |
+| `COMPOSE_FILE` | bei USB: `docker-compose.yml:docker-compose.usb.yml` | – |
 | `PRINTER_HOST` / `PRINTER_PORT` | Drucker im WLAN | – / `9100` |
 | `PRINTER_MODEL` | Brother-Modell | `QL-810W` |
 | `LABEL` | Etikettentyp (`62`, `62x29`, `29x90`, `102` …) | `62` |
@@ -95,7 +107,8 @@ Der Container startet nach einem Neustart des Pi automatisch wieder.
 
 ## Fehlersuche
 
-* **„nicht erreichbar“ bei `--status`**: IP prüfen (`ping <Drucker-IP>`), Drucker an und im WLAN? Am QL-810W muss „Raw Port“ aktiv sein (ist ab Werk an; prüfbar über die Weboberfläche des Druckers unter `http://<Drucker-IP>`).
+* **USB: „Permission denied“ oder „No such file“**: Editor Lite aus? `ls -l /dev/usb/` zeigt `lp0`? Gruppe sollte `lp` sein.
+* **WLAN: „nicht erreichbar“ bei `--status`**: IP prüfen (`ping <Drucker-IP>`), Drucker an und im WLAN? Am QL-810W muss „Raw Port“ aktiv sein (ist ab Werk an; prüfbar über die Weboberfläche des Druckers unter `http://<Drucker-IP>`).
 * **„Falsche Rolle eingelegt“**: `LABEL` passt nicht zur eingelegten Rolle.
 * **Rechnung wird nicht gefunden**: Status muss „bezahlt“ sein und das Feld „Etikett“ genau `offen` enthalten.
 * **„Name oder Adresse fehlt“**: Beim Kunden fehlen Straße oder Ort, sowohl in der Liefer- als auch in der Rechnungsadresse.

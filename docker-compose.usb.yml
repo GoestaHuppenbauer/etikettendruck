@@ -1,0 +1,9 @@
+# Zusatz für Drucker am USB-Anschluss des Pi.
+# Wird aktiv über COMPOSE_FILE=docker-compose.yml:docker-compose.usb.yml in der .env
+services:
+  druckdienst:
+    devices:
+      - /dev/usb/lp0:/dev/usb/lp0
+    # Gruppe "lp" (GID 7), damit der Container auf den Drucker schreiben darf
+    group_add:
+      - "7"

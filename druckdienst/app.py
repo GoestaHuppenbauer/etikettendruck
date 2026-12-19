@@ -15,6 +15,7 @@ import json
 import logging
 import os
 import re
+import select
 import signal
 import socket
 import sys
@@ -48,6 +49,7 @@ class Config:
 
     printer_host: str = os.environ.get("PRINTER_HOST", "")
     printer_port: int = int(os.environ.get("PRINTER_PORT", "9100"))
+    printer_usb: str = os.environ.get("PRINTER_USB", "").strip()  # z. B. /dev/usb/lp0 (hat Vorrang)
     printer_model: str = os.environ.get("PRINTER_MODEL", "QL-810W")
     label: str = os.environ.get("LABEL", "62")
     red: bool = _bool("LABEL_RED", False)
@@ -296,17 +298,67 @@ def _parse_status(data: bytes):
         return None
 
 
-def _read_statuses(sock: socket.socket, seconds: float):
-    """Liest 32-Byte-Statusblöcke, bis 'Printing completed', Fehler oder Zeitablauf."""
+class Transport:
+    """Verbindung zum Drucker: Netzwerk (raw TCP) oder USB (/dev/usb/lpX)."""
+
+    def __init__(self, cfg: Config, timeout: float = 15):
+        self.usb = bool(cfg.printer_usb)
+        if self.usb:
+            self.name = cfg.printer_usb
+            self.fd = os.open(cfg.printer_usb, os.O_RDWR)
+        elif cfg.printer_host:
+            self.name = f"{cfg.printer_host}:{cfg.printer_port}"
+            self.sock = socket.create_connection((cfg.printer_host, cfg.printer_port), timeout=timeout)
+        else:
+            raise PrintError("Weder PRINTER_HOST noch PRINTER_USB ist gesetzt")
+
+    def send(self, data: bytes) -> None:
+        if self.usb:
+            view = memoryview(data)
+            while view:
+                n = os.write(self.fd, view)
+                view = view[n:]
+        else:
+            self.sock.settimeout(15)
+            self.sock.sendall(data)
+
+    def recv(self, timeout: float) -> bytes:
+        """Liefert gelesene Bytes, b"" wenn in timeout nichts kam, None wenn die Verbindung zu ist."""
+        if self.usb:
+            r, _, _ = select.select([self.fd], [], [], timeout)
+            if not r:
+                return b""
+            data = os.read(self.fd, 64)
+            if not data:
+                time.sleep(timeout)
+            return data
+        self.sock.settimeout(timeout)
+        try:
+            data = self.sock.recv(64)
+        except socket.timeout:
+            return b""
+        return data if data else None
+
+    def close(self):
+        try:
+            os.close(self.fd) if self.usb else self.sock.close()
+        except Exception:
+            pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+
+def _read_statuses(t: Transport, seconds: float):
+    """Liest 32-Byte-Statusblöcke bis Zeitablauf."""
     buf = b""
     deadline = time.time() + seconds
-    sock.settimeout(0.5)
     while time.time() < deadline:
-        try:
-            chunk = sock.recv(64)
-        except socket.timeout:
-            continue
-        if not chunk:
+        chunk = t.recv(0.5)
+        if chunk is None:
             break
         buf += chunk
         while len(buf) >= 32:
@@ -317,9 +369,9 @@ def _read_statuses(sock: socket.socket, seconds: float):
 
 
 def printer_status(cfg: Config) -> dict | None:
-    with socket.create_connection((cfg.printer_host, cfg.printer_port), timeout=10) as s:
-        s.sendall(b"\x00" * 200 + b"\x1b\x40" + b"\x1b\x69\x53")
-        for st in _read_statuses(s, 4):
+    with Transport(cfg, timeout=10) as t:
+        t.send(b"\x00" * 200 + b"\x1b\x40" + b"\x1b\x69\x53")
+        for st in _read_statuses(t, 4):
             return st
     return None
 
@@ -328,14 +380,12 @@ def print_image(img: Image.Image, rotate: str, cfg: Config) -> str:
     from brother_ql.conversion import convert
     from brother_ql.raster import BrotherQLRaster
 
-    if not cfg.printer_host:
-        raise PrintError("PRINTER_HOST ist nicht gesetzt")
     lab = _label_spec(cfg)
 
     # 1) Vorab-Status: Fehler (kein Papier, Deckel offen) oder falsche Rolle -> nicht drucken
     st = printer_status(cfg)
     if st is None:
-        log.warning("Drucker liefert keinen Status über Port %s, drucke ohne Vorabprüfung", cfg.printer_port)
+        log.warning("Drucker liefert keinen Status, drucke ohne Vorabprüfung")
     else:
         if st["errors"]:
             raise PrintError("Druckerfehler: " + ", ".join(st["errors"]))
@@ -348,10 +398,10 @@ def print_image(img: Image.Image, rotate: str, cfg: Config) -> str:
     qlr.exception_on_warning = True
     data = convert(qlr, [img], cfg.label, rotate=rotate, cut=True, red=cfg.red,
                    threshold=70, dither=False, compress=False, hq=True, dpi_600=False)
-    with socket.create_connection((cfg.printer_host, cfg.printer_port), timeout=15) as s:
-        s.sendall(data)
+    with Transport(cfg) as t:
+        t.send(data)
         got_any = False
-        for st in _read_statuses(s, 20):
+        for st in _read_statuses(t, 20):
             got_any = True
             if st["errors"]:
                 raise PrintError("Druckerfehler: " + ", ".join(st["errors"]))
@@ -470,8 +520,6 @@ def main(argv=None) -> int:
 
     try:
         if args.status:
-            if not cfg.printer_host:
-                raise PrintError("PRINTER_HOST ist nicht gesetzt")
             st = printer_status(cfg)
             print(json.dumps(st, indent=2, default=str) if st else "Keine Statusantwort vom Drucker.")
             return 0
@@ -483,7 +531,7 @@ def main(argv=None) -> int:
                 print(print_image(img, rotate, cfg))
             return 0
     except (OSError, PrintError) as e:
-        print(f"FEHLER: Drucker {cfg.printer_host}:{cfg.printer_port} nicht erreichbar oder meldet Fehler: {e}")
+        print(f"FEHLER: Drucker {cfg.printer_usb or f'{cfg.printer_host}:{cfg.printer_port}'} nicht erreichbar oder meldet Fehler: {e}")
         return 1
 
     if not cfg.in_url or not cfg.in_token:
@@ -494,7 +542,7 @@ def main(argv=None) -> int:
     countries = api.countries()
     log.info("Start: %s, Drucker %s (%s, Etikett %s), alle %ss",
              "TESTMODUS (nur PNG)" if cfg.dry_run else "DRUCKMODUS",
-             cfg.printer_host or "-", cfg.printer_model, cfg.label, cfg.poll_seconds)
+             cfg.printer_usb or cfg.printer_host or "-", cfg.printer_model, cfg.label, cfg.poll_seconds)
 
     stop = {"now": False}
     signal.signal(signal.SIGTERM, lambda *_: stop.update(now=True))
